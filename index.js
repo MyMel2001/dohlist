@@ -8,6 +8,9 @@ import bodyParser from "body-parser";
 import dnsPacket from "dns-packet";
 import dgram from "dgram";
 import micromatch from "micromatch";
+import dotenv from "dotenv";
+
+dotenv.config();
 
 const app = express();
 const udpSocket = dgram.createSocket("udp4");
@@ -16,7 +19,7 @@ const PORT = process.env.PORT || 3000;
 const UPSTREAM_DNS = process.env.UPSTREAM_DNS || "1.1.1.1"; // Cloudflare DNS
 const WHITELIST = (process.env.WHITELIST || "*.example.com,example.org").split(",");
 
-// Middleware to handle DNS wire format
+// Middleware for DNS wire format in POST
 app.use(bodyParser.raw({ type: "application/dns-message" }));
 
 /**
@@ -45,9 +48,12 @@ function resolveUpstream(query) {
   });
 }
 
-app.post("/dns-query", async (req, res) => {
+/**
+ * Handle DNS query logic (shared between GET & POST)
+ */
+async function handleDnsQuery(queryBuf, res) {
   try {
-    const query = dnsPacket.decode(req.body);
+    const query = dnsPacket.decode(queryBuf);
     const qName = query.questions?.[0]?.name;
 
     if (!qName) {
@@ -68,12 +74,32 @@ app.post("/dns-query", async (req, res) => {
       return res.send(refused);
     }
 
-    const response = await resolveUpstream(req.body);
+    const response = await resolveUpstream(queryBuf);
     res.set("Content-Type", "application/dns-message");
     res.send(response);
   } catch (err) {
     console.error("Error handling DNS query:", err);
     res.status(500).send("Internal Server Error");
+  }
+}
+
+// POST /dns-query (RFC 8484)
+app.post("/dns-query", (req, res) => {
+  handleDnsQuery(req.body, res);
+});
+
+// GET /dns-query?dns=<base64url> (RFC 8484)
+app.get("/dns-query", (req, res) => {
+  try {
+    const dnsParam = req.query.dns;
+    if (!dnsParam) return res.status(400).send("Missing dns query param");
+
+    // base64url decode
+    const buf = Buffer.from(dnsParam, "base64url");
+    handleDnsQuery(buf, res);
+  } catch (err) {
+    console.error("Error parsing GET dns param:", err);
+    res.status(400).send("Invalid dns param");
   }
 });
 
