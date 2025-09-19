@@ -1,0 +1,26 @@
+{
+  "name": "dohlist",
+  "version": "1.0.0",
+  "description": "A simple DNS-over-HTTPS (DoH) proxy with domain/subdomain whitelisting and wildcard support.",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "keywords": [
+    "dns",
+    "doh",
+    "proxy",
+    "whitelist",
+    "nodejs",
+    "dns-over-https"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "dns-packet": "^5.6.1",
+    "express": "^4.19.2",
+    "express-http-proxy": "^1.6.3",
+    "micromatch": "^4.0.5"
+  }
+}
