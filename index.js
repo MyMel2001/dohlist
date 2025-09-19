@@ -11,10 +11,13 @@ const port = process.env.DOH_WEB_PORT || 3000;
 const dns_server = process.env.DOH_DNS_SERVER || "https://dns.quad9.net/dns-query";
 
 // Load whitelist from .env and parse it into an array
-const whitelist = (process.env.WHITELIST || '')
+let whitelist = (process.env.WHITELIST || '')
     .split(',')
-    .map(d => d.trim())
+    .map(d => d.trim().toLowerCase().replace(/\.$/, ''))
     .filter(Boolean);
+
+// Expand whitelist: each entry allows itself + all subdomains
+whitelist = whitelist.flatMap(d => [d, `*.${d}`]);
 
 if (whitelist.length === 0) {
     console.warn('[WARN] WHITELIST is empty — all domains will be blocked');
@@ -29,12 +32,16 @@ app.post(
     (req, res, next) => {
         try {
             const decoded = dnsPacket.decode(req.body);
-            const domain = decoded.questions?.[0]?.name;
+            let domain = decoded.questions?.[0]?.name;
 
             if (!domain) {
                 return res.status(400).send('Invalid DNS query');
             }
 
+            // Normalize domain (remove trailing dot, lowercase)
+            domain = domain.replace(/\.$/, '').toLowerCase();
+
+            // Match against whitelist using micromatch
             const allowed = micromatch.isMatch(domain, whitelist);
 
             if (allowed) {
@@ -51,12 +58,9 @@ app.post(
         }
     },
     proxy(dns_server, {
-        parseReqBody: false, // Ensure the proxy does not parse the body
+        parseReqBody: false,
         proxyReqPathResolver: () => '/dns-query',
-        // Preserve and pass the raw DNS message body to the upstream request
-        proxyReqBodyDecorator: (bodyContent, srcReq) => {
-            return bodyContent;
-        },
+        proxyReqBodyDecorator: (bodyContent) => bodyContent,
         proxyReqOptDecorator: (proxyReqOpts) => {
             proxyReqOpts.headers['Content-Type'] = 'application/dns-message';
             return proxyReqOpts;
@@ -67,6 +71,6 @@ app.post(
 app.listen(port, () => {
     console.log(`[INFO] DoH whitelist proxy running at http://127.0.0.1:${port}/dns-query`);
     console.log(`[INFO] Forwarding to: ${dns_server}`);
-    console.log(`[INFO] Whitelist:`);
+    console.log(`[INFO] Whitelist (expanded):`);
     whitelist.forEach(d => console.log(`  - ${d}`));
 });
