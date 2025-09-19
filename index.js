@@ -10,7 +10,7 @@ const app = express();
 const port = process.env.DOH_WEB_PORT || 3000;
 const dns_server = process.env.DOH_DNS_SERVER || "https://dns.quad9.net/dns-query";
 
-// Load whitelist from .env
+// Load whitelist from .env and parse it into an array
 const whitelist = (process.env.WHITELIST || '')
     .split(',')
     .map(d => d.trim())
@@ -23,34 +23,36 @@ if (whitelist.length === 0) {
 // Use raw body for DNS messages
 app.use('/dns-query', express.raw({ type: 'application/dns-message' }));
 
-// Middleware to check whitelist
-app.post('/dns-query', (req, res, next) => {
-    try {
-        const decoded = dnsPacket.decode(req.body);
-        const domain = decoded.questions?.[0]?.name;
-
-        if (!domain) {
-            return res.status(400).send('Invalid DNS query');
-        }
-
-        const allowed = whitelist.some(rule => micromatch.isMatch(domain, rule));
-
-        if (!allowed) {
-            console.log(`[BLOCKED] ${domain}`);
-            return res.status(403).send(`Blocked domain: ${domain}`);
-        }
-
-        console.log(`[ALLOWED] ${domain}`);
-        next(); // Forward request
-    } catch (err) {
-        console.error('[ERROR] DNS packet parse failed:', err.message);
-        return res.status(400).send('Malformed DNS request');
-    }
-});
-
-// Forward allowed DNS requests
-app.use(
+// Combined middleware for whitelist check and proxy forwarding
+app.post(
     '/dns-query',
+    (req, res, next) => {
+        try {
+            const decoded = dnsPacket.decode(req.body);
+            const domain = decoded.questions?.[0]?.name;
+
+            if (!domain) {
+                return res.status(400).send('Invalid DNS query');
+            }
+
+            // Use micromatch to check if the domain matches any rule in the whitelist array
+            // The `micromatch.isMatch()` function is the correct way to handle glob patterns.
+            const allowed = micromatch.isMatch(domain, whitelist);
+
+            if (allowed) {
+                console.log(`[ALLOWED] ${domain}`);
+                next(); // Forward the request to the proxy
+            } else {
+                console.log(`[BLOCKED] ${domain}`);
+                // Respond immediately for blocked requests, do not call next()
+                return res.status(403).send(`Blocked domain: ${domain}`);
+            }
+
+        } catch (err) {
+            console.error('[ERROR] DNS packet parse failed:', err.message);
+            return res.status(400).send('Malformed DNS request');
+        }
+    },
     proxy(dns_server, {
         parseReqBody: false,
         proxyReqPathResolver: () => '/dns-query',
