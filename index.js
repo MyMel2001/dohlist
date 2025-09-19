@@ -35,8 +35,6 @@ app.post(
                 return res.status(400).send('Invalid DNS query');
             }
 
-            // Use micromatch to check if the domain matches any rule in the whitelist array
-            // The `micromatch.isMatch()` function is the correct way to handle glob patterns.
             const allowed = micromatch.isMatch(domain, whitelist);
 
             if (allowed) {
@@ -44,7 +42,6 @@ app.post(
                 next(); // Forward the request to the proxy
             } else {
                 console.log(`[BLOCKED] ${domain}`);
-                // Respond immediately for blocked requests, do not call next()
                 return res.status(403).send(`Blocked domain: ${domain}`);
             }
 
@@ -54,12 +51,14 @@ app.post(
         }
     },
     proxy(dns_server, {
-        https: true,
-        parseReqBody: false,
+        parseReqBody: false, // Ensure the proxy does not parse the body
         proxyReqPathResolver: () => '/dns-query',
+        // Preserve and pass the raw DNS message body to the upstream request
+        proxyReqBodyDecorator: (bodyContent, srcReq) => {
+            return bodyContent;
+        },
         proxyReqOptDecorator: (proxyReqOpts) => {
             proxyReqOpts.headers['Content-Type'] = 'application/dns-message';
-            proxyReqOpts.rejectUnauthorized = false;
             return proxyReqOpts;
         }
     })
