@@ -1,76 +1,84 @@
-require('dotenv').config(); // Load .env
+#!/usr/bin/env node
+/**
+ * dohlist - DNS-over-HTTPS server with glob-style whitelisting
+ */
 
-const express = require('express');
-const proxy = require('express-http-proxy');
-const dnsPacket = require('dns-packet');
-const micromatch = require('micromatch');
+import express from "express";
+import bodyParser from "body-parser";
+import dnsPacket from "dns-packet";
+import dgram from "dgram";
+import micromatch from "micromatch";
 
 const app = express();
+const udpSocket = dgram.createSocket("udp4");
 
-const port = process.env.DOH_WEB_PORT || 3000;
-const dns_server = process.env.DOH_DNS_SERVER || "https://dns.quad9.net/dns-query";
+const PORT = process.env.PORT || 3000;
+const UPSTREAM_DNS = process.env.UPSTREAM_DNS || "1.1.1.1"; // Cloudflare DNS
+const WHITELIST = (process.env.WHITELIST || "*.example.com,example.org").split(",");
 
-// Load whitelist from .env and parse it into an array
-let whitelist = (process.env.WHITELIST || '')
-    .split(',')
-    .map(d => d.trim().toLowerCase().replace(/\.$/, ''))
-    .filter(Boolean);
+// Middleware to handle DNS wire format
+app.use(bodyParser.raw({ type: "application/dns-message" }));
 
-// Expand whitelist: each entry allows itself + all subdomains
-whitelist = whitelist.flatMap(d => [d, `*.${d}`]);
-
-if (whitelist.length === 0) {
-    console.warn('[WARN] WHITELIST is empty — all domains will be blocked');
+/**
+ * Check if a domain is whitelisted
+ * @param {string} name - Domain name (e.g., "sub.example.com")
+ * @returns {boolean}
+ */
+function isWhitelisted(name) {
+  return micromatch.isMatch(name, WHITELIST);
 }
 
-// Use raw body for DNS messages
-app.use('/dns-query', express.raw({ type: 'application/dns-message' }));
+/**
+ * Forward DNS query to upstream resolver
+ * @param {Buffer} query
+ * @returns {Promise<Buffer>}
+ */
+function resolveUpstream(query) {
+  return new Promise((resolve, reject) => {
+    udpSocket.send(query, 53, UPSTREAM_DNS, (err) => {
+      if (err) return reject(err);
+    });
 
-// Combined middleware for whitelist check and proxy forwarding
-app.post(
-    '/dns-query',
-    (req, res, next) => {
-        try {
-            const decoded = dnsPacket.decode(req.body);
-            let domain = decoded.questions?.[0]?.name;
+    udpSocket.once("message", (msg) => {
+      resolve(msg);
+    });
+  });
+}
 
-            if (!domain) {
-                return res.status(400).send('Invalid DNS query');
-            }
+app.post("/dns-query", async (req, res) => {
+  try {
+    const query = dnsPacket.decode(req.body);
+    const qName = query.questions?.[0]?.name;
 
-            // Normalize domain (remove trailing dot, lowercase)
-            domain = domain.replace(/\.$/, '').toLowerCase();
+    if (!qName) {
+      return res.status(400).send("Invalid DNS query");
+    }
 
-            // Match against whitelist using micromatch
-            const allowed = micromatch.isMatch(domain, whitelist);
+    if (!isWhitelisted(qName)) {
+      // Respond with REFUSED
+      const refused = dnsPacket.encode({
+        id: query.id,
+        type: "response",
+        flags: dnsPacket.RECURSION_DESIRED,
+        questions: query.questions,
+        answers: [],
+        rcodes: "REFUSED",
+      });
+      res.set("Content-Type", "application/dns-message");
+      return res.send(refused);
+    }
 
-            if (allowed) {
-                console.log(`[ALLOWED] ${domain}`);
-                next(); // Forward the request to the proxy
-            } else {
-                console.log(`[BLOCKED] ${domain}`);
-                return res.status(403).send(`Blocked domain: ${domain}`);
-            }
+    const response = await resolveUpstream(req.body);
+    res.set("Content-Type", "application/dns-message");
+    res.send(response);
+  } catch (err) {
+    console.error("Error handling DNS query:", err);
+    res.status(500).send("Internal Server Error");
+  }
+});
 
-        } catch (err) {
-            console.error('[ERROR] DNS packet parse failed:', err.message);
-            return res.status(400).send('Malformed DNS request');
-        }
-    },
-    proxy(dns_server, {
-        parseReqBody: false,
-        proxyReqPathResolver: () => '/dns-query',
-        proxyReqBodyDecorator: (bodyContent) => bodyContent,
-        proxyReqOptDecorator: (proxyReqOpts) => {
-            proxyReqOpts.headers['Content-Type'] = 'application/dns-message';
-            return proxyReqOpts;
-        }
-    })
-);
-
-app.listen(port, () => {
-    console.log(`[INFO] DoH whitelist proxy running at http://127.0.0.1:${port}/dns-query`);
-    console.log(`[INFO] Forwarding to: ${dns_server}`);
-    console.log(`[INFO] Whitelist (expanded):`);
-    whitelist.forEach(d => console.log(`  - ${d}`));
+app.listen(PORT, () => {
+  console.log(`dohlist running on port ${PORT}`);
+  console.log(`Upstream DNS: ${UPSTREAM_DNS}`);
+  console.log(`Whitelist: ${WHITELIST.join(", ")}`);
 });
