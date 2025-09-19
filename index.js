@@ -54,10 +54,12 @@ app.post(
         }
     },
     proxy(dns_server, {
+        https: true,
         parseReqBody: false,
         proxyReqPathResolver: () => '/dns-query',
         proxyReqOptDecorator: (proxyReqOpts) => {
             proxyReqOpts.headers['Content-Type'] = 'application/dns-message';
+            proxyReqOpts.rejectUnauthorized = false;
             return proxyReqOpts;
         }
     })
