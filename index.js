@@ -17,29 +17,32 @@ const udpSocket = dgram.createSocket("udp4");
 
 const PORT = process.env.PORT || 3000;
 const UPSTREAM_DNS = process.env.UPSTREAM_DNS || "1.1.1.1"; // Cloudflare DNS
-const WHITELIST = (process.env.WHITELIST || "*.example.com,example.org").split(",");
+const WHITELIST = (process.env.WHITELIST || "*.example.com,example.org")
+  .split(",")
+  .map((s) => s.trim());
 
 // Middleware for DNS wire format in POST
 app.use(bodyParser.raw({ type: "application/dns-message" }));
 
 /**
  * Check if a domain is whitelisted
- * @param {string} name - Domain name (e.g., "sub.example.com")
+ * @param {string} name - Domain name (e.g., "sub.example.com.")
  * @returns {boolean}
  */
 function isWhitelisted(name) {
   // strip trailing dot
   const domain = name.endsWith(".") ? name.slice(0, -1) : name;
 
-  // check against whitelist patterns
-  return WHITELIST.some((pattern) => {
+  const allowed = WHITELIST.some((pattern) => {
+    if (!pattern) return false;
+
     // normalize pattern
     const pat = pattern.trim();
 
-    // direct match
+    // direct micromatch check
     if (micromatch.isMatch(domain, pat)) return true;
 
-    // special case: allow base domain if only subdomains are matched
+    // special case: "*.example.com" should also allow "example.com"
     if (pat.startsWith("*.")) {
       const base = pat.slice(2); // remove "*."
       if (domain === base) return true;
@@ -47,8 +50,15 @@ function isWhitelisted(name) {
 
     return false;
   });
-}
 
+  if (allowed) {
+    console.log(`[ALLOWED] ${domain}`);
+  } else {
+    console.log(`[BLOCKED] ${domain}`);
+  }
+
+  return allowed;
+}
 
 /**
  * Forward DNS query to upstream resolver
