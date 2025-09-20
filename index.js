@@ -28,8 +28,27 @@ app.use(bodyParser.raw({ type: "application/dns-message" }));
  * @returns {boolean}
  */
 function isWhitelisted(name) {
-  return micromatch.isMatch(name, WHITELIST);
+  // strip trailing dot
+  const domain = name.endsWith(".") ? name.slice(0, -1) : name;
+
+  // check against whitelist patterns
+  return WHITELIST.some((pattern) => {
+    // normalize pattern
+    const pat = pattern.trim();
+
+    // direct match
+    if (micromatch.isMatch(domain, pat)) return true;
+
+    // special case: allow base domain if only subdomains are matched
+    if (pat.startsWith("*.")) {
+      const base = pat.slice(2); // remove "*."
+      if (domain === base) return true;
+    }
+
+    return false;
+  });
 }
+
 
 /**
  * Forward DNS query to upstream resolver
